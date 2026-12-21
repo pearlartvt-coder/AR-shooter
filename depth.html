@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Depth Overlay</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#14102b;color:#fff;font:16px system-ui,sans-serif}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(env(safe-area-inset-bottom,0px) + 16px);background:#14102bd0}
+label{display:flex;justify-content:space-between;gap:12px;margin:8px 0}
+input{width:60%}button{width:100%;padding:12px;font:700 16px system-ui}
+</style></head><body>
+<video id="v" autoplay playsinline muted></video><canvas id="o"></canvas>
+<div id="ui">
+ <div id="s">Tap Start. The first load downloads the depth model, so use Wi-Fi.</div>
+ <label>Overlay strength<input id="a" type="range" min="0" max="1" step=".05" value=".7"></label>
+ <label>Detail<select id="q"><option value="196">Fast</option><option value="252" selected>Balanced</option><option value="392">Sharp</option></select></label>
+ <button id="go">Start</button>
+</div>
+<script type="module">
+const $=id=>document.getElementById(id),v=$('v'),o=$('o'),og=o.getContext('2d');
+const c=document.createElement('canvas'),g=c.getContext('2d',{willReadFrequently:true});
+const say=t=>$('s').textContent=t;
+$('a').oninput=()=>o.style.opacity=$('a').value;o.style.opacity=.7;
+// near = warm, far = dark blue
+const stops=[[20,16,80],[0,170,220],[255,212,71],[255,60,120]];
+const lut=Array.from({length:256},(_,i)=>{const t=i/255*3,k=Math.min(2,t|0),f=t-k;return stops[k].map((x,j)=>x+(stops[k+1][j]-x)*f)});
+$('go').onclick=async()=>{
+ $('go').disabled=true;
+ try{
+  say('Opening camera…');
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640}}});
+  await v.play();
+  say('Loading depth model…');
+  const {pipeline,RawImage}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
+  const load=(device,dtype)=>pipeline('depth-estimation','onnx-community/depth-anything-v2-small',{device,dtype});
+  let est,mode='GPU';
+  try{if(!await navigator.gpu?.requestAdapter())throw 0;est=await load('webgpu','fp32')}
+  catch(e){mode='CPU (slower)';est=await load('wasm','q8')}
+  $('go').hidden=true;
+  const loop=async()=>{
+   try{
+    const n=+$('q').value,ip=est.processor.image_processor||est.processor.feature_extractor;
+    ip.size={width:n,height:n};
+    const t=performance.now();
+    c.width=384;c.height=Math.round(384*v.videoHeight/v.videoWidth);
+    g.drawImage(v,0,0,c.width,c.height);
+    const {depth}=await est(RawImage.fromCanvas(c));
+    o.width=depth.width;o.height=depth.height;
+    const img=og.createImageData(o.width,o.height);
+    for(let i=0;i<depth.data.length;i++){const p=lut[depth.data[i]];img.data.set([p[0],p[1],p[2],255],i*4)}
+    og.putImageData(img,0,0);
+    say(`${mode}, ${(1000/(performance.now()-t)).toFixed(1)} depth frames per second`);
+    requestAnimationFrame(loop);
+   }catch(e){say('Depth stopped: '+e.message)}
+  };
+  loop();
+ }catch(e){say('Could not start: '+e.message+'. Open this from an https:// address and allow the camera.');$('go').disabled=false}
+};
+</script></body></html>
