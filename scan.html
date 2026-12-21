@@ -20,14 +20,32 @@ button{padding:16px 24px;font:700 17px system-ui;border:0;border-radius:12px}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const S=.15; // cube size in meters
+const S=.1; // cube size in meters
 const cubes=new Map(); // key -> times seen
 let scanning=true,dirty=true,verts=0,shot=false,mark=null;
 const key=(x,y,z)=>Math.floor(x/S)+','+Math.floor(y/S)+','+Math.floor(z/S);
 const E=[0,1,1,3,3,2,2,0,4,5,5,7,7,6,6,4,0,4,1,5,2,6,3,7];
 function cube(a,x,y,z,s){for(const i of E)a.push(x+(i&1)*s,y+(i>>1&1)*s,z+(i>>2&1)*s)}
 const F=[[0,2,6,0,6,4,1,5,7,1,7,3],[0,4,5,0,5,1,2,3,7,2,7,6],[0,1,3,0,3,2,4,6,7,4,7,5]];
-function faces(a,x,y,z,s){F.forEach((f,n)=>{for(const i of f)a[n].push(x+(i&1)*s,y+(i>>1&1)*s,z+(i>>2&1)*s)})}
+// joins touching cubes into bigger boxes: grow along x, then z, then y
+function merge(){
+ const left=new Set();for(const[k,c]of cubes)if(c>=6)left.add(k);
+ const total=left.size,out=[],has=(x,y,z)=>left.has(x+','+y+','+z);
+ const list=[...left].map(k=>k.split(',').map(Number)).sort((a,b)=>a[1]-b[1]||a[2]-b[2]||a[0]-b[0]);
+ for(const[x,y,z]of list){
+  if(!has(x,y,z))continue;
+  let w=1,d=1,h=1;
+  while(has(x+w,y,z))w++;
+  const row=(yy,zz)=>{for(let i=0;i<w;i++)if(!has(x+i,yy,zz))return false;return true};
+  while(row(y,z+d))d++;
+  const slab=yy=>{for(let j=0;j<d;j++)if(!row(yy,z+j))return false;return true};
+  while(slab(y+h))h++;
+  let sum=0;
+  for(let i=0;i<w;i++)for(let j=0;j<h;j++)for(let e=0;e<d;e++){const k=(x+i)+','+(y+j)+','+(z+e);sum+=cubes.get(k);left.delete(k)}
+  out.push({x,y,z,w,h,d,conf:sum/(w*h*d)/16});
+ }
+ return{out,total};
+}
 $('fire').onclick=()=>shot=true;
 $('scan').onclick=()=>{scanning=!scanning;$('scan').textContent=scanning?'Stop scanning':'Resume scanning'};
 $('clear').onclick=()=>{cubes.clear();mark=null;dirty=true};
@@ -42,13 +60,15 @@ $('go').onclick=async()=>{
   session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl)});
   const space=await session.requestReferenceSpace('local');
   const prog=gl.createProgram();
-  for(const[type,src]of[[gl.VERTEX_SHADER,'attribute vec3 p;uniform mat4 P,V;void main(){gl_Position=P*V*vec4(p,1.);}'],[gl.FRAGMENT_SHADER,'precision mediump float;uniform vec4 c;void main(){gl_FragColor=vec4(c.rgb*c.a,c.a);}']]){
+  for(const[type,src]of[[gl.VERTEX_SHADER,'attribute vec3 p,k;uniform mat4 P,V;varying vec3 q;void main(){q=k;gl_Position=P*V*vec4(p,1.);}'],[gl.FRAGMENT_SHADER,'precision mediump float;varying vec3 q;uniform float a;void main(){gl_FragColor=vec4(q*a,a);}']]){
    const sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);gl.attachShader(prog,sh)}
   gl.linkProgram(prog);gl.useProgram(prog);
-  const loc=n=>gl.getUniformLocation(prog,n),P=loc('P'),V=loc('V'),C=loc('c'),p=gl.getAttribLocation(prog,'p');
-  const room=gl.createBuffer(),solid=[0,1,2].map(()=>gl.createBuffer()),hitBuf=gl.createBuffer();
+  const loc=n=>gl.getUniformLocation(prog,n),P=loc('P'),V=loc('V'),A=loc('a'),K=gl.getAttribLocation(prog,'k'),p=gl.getAttribLocation(prog,'p');
+  const room=gl.createBuffer(),solid=gl.createBuffer(),hitBuf=gl.createBuffer();
   gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.polygonOffset(1,1);
-  const draw=(buf,count,col,mode=gl.LINES)=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.enableVertexAttribArray(p);gl.vertexAttribPointer(p,3,gl.FLOAT,false,0,0);gl.uniform4fv(C,col);gl.drawArrays(mode,0,count)};
+  const draw=(buf,count,a,mode)=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.enableVertexAttribArray(p);gl.vertexAttribPointer(p,3,gl.FLOAT,false,24,0);gl.enableVertexAttribArray(K);gl.vertexAttribPointer(K,3,gl.FLOAT,false,24,12);gl.uniform1f(A,a);gl.drawArrays(mode,0,count)};
+  const load=(buf,v)=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.DYNAMIC_DRAW)};
+  let tris=0,built=0;
   $('start').hidden=true;$('hud').hidden=false;
   session.onend=()=>location.reload();
   let n=0;
@@ -63,8 +83,8 @@ $('go').onclick=async()=>{
    const d=scanning&&n++%6==0&&f.getDepthInformation(view);
    if(d){
     const seen=new Set();
-    for(let j=0;j<48;j++)for(let i=0;i<27;i++){
-     const u=(i+.5)/27,v=(j+.5)/48,m=d.getDepthInMeters(u,v);
+    for(let j=0;j<72;j++)for(let i=0;i<40;i++){
+     const u=(i+.5)/40,v=(j+.5)/72,m=d.getDepthInMeters(u,v);
      if(!(m>.3&&m<3))continue;
      const x=(2*u-1+Pm[8])*m/Pm[0],y=(1-2*v+Pm[9])*m/Pm[5];
      seen.add(key(M[0]*x+M[4]*y-M[8]*m+M[12],M[1]*x+M[5]*y-M[9]*m+M[13],M[2]*x+M[6]*y-M[10]*m+M[14]));
@@ -72,7 +92,7 @@ $('go').onclick=async()=>{
     // each cube gains at most 1 point per depth frame
     for(const k of seen){
      const c=cubes.get(k)||0;
-     if(c<10&&(c||cubes.size<6000)){cubes.set(k,c+1);if(c+1===6)dirty=true}
+     if(c<16&&(c||cubes.size<14000)){cubes.set(k,c+1);if(c+1===6)dirty=true}
     }
     // remove cubes that the camera can now see through
     const T=view.transform.inverse.matrix;
@@ -89,20 +109,27 @@ $('go').onclick=async()=>{
      }
     }
    }
-   if(dirty){
-    const a=[],q=[[],[],[]];
-    for(const[k,c]of cubes)if(c>=6){const[x,y,z]=k.split(',').map(Number);cube(a,x*S,y*S,z*S,S);faces(q,x*S,y*S,z*S,S)}
-    gl.bindBuffer(gl.ARRAY_BUFFER,room);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.DYNAMIC_DRAW);
-    q.forEach((v,i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,solid[i]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.DYNAMIC_DRAW)});
-    verts=a.length/3;dirty=false;
-    $('s').textContent=`${verts/24} cubes`;
+   if(dirty||(scanning&&t-built>700)){
+    const{out,total}=merge(),line=[],tri=[];
+    let sum=0;
+    for(const o of out){
+     sum+=o.conf*o.w*o.h*o.d;
+     const at=i=>[(o.x+(i&1)*o.w)*S,(o.y+(i>>1&1)*o.h)*S,(o.z+(i>>2&1)*o.d)*S];
+     // red = unsure, yellow = fair, green = confident
+     const t2=Math.max(0,Math.min(1,(o.conf-.375)/.625)),col=[Math.min(1,2-2*t2),Math.min(1,.25+1.5*t2),.3];
+     F.forEach((f,n)=>{const sh=[.65,1,.82][n];for(const i of f)tri.push(...at(i),...col.map(c=>c*sh))});
+     for(const i of E)line.push(...at(i),.05,.04,.17);
+    }
+    load(solid,tri);load(room,line);tris=tri.length/6;verts=line.length/6;dirty=false;built=t;
+    if(scanning)$('s').textContent=total?`${total} cubes in ${out.length} blocks, ${Math.round(sum/total*100)}% confidence`:'Move your phone slowly…';
    }
    if(shot){
     shot=false;mark=null;
     for(let r=.3;r<6;r+=.02){
      const x=M[12]-M[8]*r,y=M[13]-M[9]*r,z=M[14]-M[10]*r;
      if(cubes.get(key(x,y,z))>=6){
-      const a=[];cube(a,x-.04,y-.04,z-.04,.08);
+      const a=[];const raw=[];cube(raw,x-.04,y-.04,z-.04,.08);
+      for(let i=0;i<raw.length;i+=3)a.push(raw[i],raw[i+1],raw[i+2],1,.3,.9);
       gl.bindBuffer(gl.ARRAY_BUFFER,hitBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);
       mark=r;break}
     }
@@ -110,13 +137,15 @@ $('go').onclick=async()=>{
     if(mark&&navigator.vibrate)navigator.vibrate(40);
    }
    gl.uniformMatrix4fv(P,false,Pm);gl.uniformMatrix4fv(V,false,view.transform.inverse.matrix);
-   const o=+$('a').value;
-   gl.enable(gl.POLYGON_OFFSET_FILL);
-   [[.1,.55,.75],[.37,.95,1],[.2,.72,.88]].forEach((c,i)=>draw(solid[i],verts/24*12,[...c,o],gl.TRIANGLES));
+   // depth-only pass first, so blocks behind others stay hidden at any opacity
+   gl.enable(gl.POLYGON_OFFSET_FILL);gl.colorMask(false,false,false,false);
+   draw(solid,tris,1,gl.TRIANGLES);
+   gl.colorMask(true,true,true,true);
+   draw(solid,tris,+$('a').value,gl.TRIANGLES);
    gl.disable(gl.POLYGON_OFFSET_FILL);
-   draw(room,verts,[.05,.04,.17,1]);
+   draw(room,verts,1,gl.LINES);
    gl.clear(gl.DEPTH_BUFFER_BIT);
-   if(mark)draw(hitBuf,24,[1,.3,.6,1]);
+   if(mark)draw(hitBuf,24,1,gl.LINES);
   });
  }catch(e){$('msg').textContent='Could not start: '+e.message}
 };
