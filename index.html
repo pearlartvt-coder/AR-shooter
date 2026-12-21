@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Prism Raid AR</title>
+<meta name="claude:search" content="An augmented reality first person shooter for phones, like laser tag against drones. Turn around to aim through the camera, blast attacking drones, reload, throw pulse bombs and survive waves.">
+<style>
+:root{--c:#5ef2ff;--m:#ff4fa3;--y:#ffd447;--ink:#14102b}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--ink);color:#fff;font:600 16px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#hud,#menu{position:fixed;inset:0;padding:calc(env(safe-area-inset-top,0px) + 12px) 16px calc(env(safe-area-inset-bottom,0px) + 20px)}
+#hud{pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;text-shadow:0 1px 4px #000}
+.row{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
+#hp{height:10px;width:40vw;border:2px solid #fff;border-radius:6px}
+#hp i{display:block;height:100%;background:var(--c)}
+button{pointer-events:auto;border:0;border-radius:50%;width:76px;height:76px;font:700 15px system-ui;background:#fff;color:var(--ink)}
+#fire{width:110px;height:110px;background:var(--m);color:#fff;border:4px solid #fff;font-size:20px}
+#bomb{background:var(--y)}
+#menu{background:#14102be6;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center}
+h1{font:900 clamp(44px,14vw,88px)/.95 system-ui;margin:0;color:var(--c);text-shadow:4px 4px 0 var(--m)}
+#menu p{max-width:32ch;line-height:1.5;font-weight:400}
+#go{border-radius:40px;width:auto;height:auto;padding:16px 32px;font-size:18px;background:var(--y)}
+[hidden]{display:none!important}
+</style></head><body>
+<video id="v" autoplay playsinline muted></video><canvas id="cv"></canvas>
+<div id="hud" hidden>
+ <div class="row"><div><div id="hp"><i></i></div><div id="wave"></div></div><div id="score"></div></div>
+ <div id="note" style="text-align:center"></div>
+ <div class="row"><button id="bomb"></button><button id="rel">Reload</button><button id="fire">Fire</button></div>
+</div>
+<div id="menu">
+ <h1>Prism<br>Raid</h1>
+ <p id="msg">Drones are loose in your room. Turn your body to aim, and shoot them before their red ring closes. Play indoors with clear floor around you.</p>
+ <button id="go">Start game</button>
+</div>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),g=cv.getContext('2d');
+let W,H,yaw=0,pitch=0,offY=0,offP=0,gyro=false,on=false,cam=false;
+let hp,score,wave,ammo,bombs,foes,sparks,reloading,flash=0,hurt=0,last=0,ac;
+const size=()=>{W=cv.width=innerWidth;H=cv.height=innerHeight};size();onresize=size;
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+function beep(f,end,d,type='square'){if(!ac)return;const o=ac.createOscillator(),n=ac.createGain(),t=ac.currentTime;o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(end,t+d);n.gain.setValueAtTime(.12,t);n.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(n).connect(ac.destination);o.start();o.stop(t+d)}
+function orient(e){if(e.beta==null)return;const r=Math.PI/180,a=(e.alpha||0)*r,b=e.beta*r,c=e.gamma*r;
+ const x=-(Math.cos(a)*Math.sin(c)+Math.sin(a)*Math.sin(b)*Math.cos(c)),y=-(Math.sin(a)*Math.sin(c)-Math.cos(a)*Math.sin(b)*Math.cos(c)),z=-Math.cos(b)*Math.cos(c);
+ gyro=true;yaw=Math.atan2(x,y);pitch=Math.asin(Math.max(-1,Math.min(1,z)))}
+let drag;
+cv.onpointerdown=e=>drag=[e.clientX,e.clientY];
+onpointerup=()=>drag=null;
+cv.onpointermove=e=>{if(!drag)return;offY-=(e.clientX-drag[0])/300;offP+=(e.clientY-drag[1])/300;drag=[e.clientX,e.clientY]};
+const vy=()=>yaw+offY,vp=()=>pitch+offP;
+$('go').onclick=async()=>{
+ ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+ try{const D=window.DeviceOrientationEvent;if(D&&D.requestPermission)await D.requestPermission()}catch(e){}
+ addEventListener('deviceorientation',orient);
+ if(!cam)try{$('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});cam=true}catch(e){}
+ setTimeout(start,300)};
+function start(){hp=100;score=0;wave=0;ammo=12;bombs=2;foes=[];sparks=[];reloading=0;offY=offP=0;if(!gyro)yaw=pitch=0;on=true;$('menu').hidden=true;$('hud').hidden=false;next();
+ $('note').textContent=(cam?'':location.protocol==='https:'?'Camera blocked, using practice arena. ':'Camera needs an https:// web address. Using practice arena. ')+(gyro?'':'Drag to aim.');setTimeout(()=>$('note').textContent='',5000)}
+function next(){wave++;if(wave>1)bombs=Math.min(3,bombs+1);for(let i=0;i<2+wave;i++)foes.push({y:vy()+(i?(Math.random()-.5)*6:0),p:(Math.random()-.4)*.6,d:2+Math.random()*3,hp:wave>2&&i%4==0?3:1,t:-i*1.2,s:Math.random()*9})}
+function project(f){const dy=wrap(f.y-vy()),k=H*.8;return{dy,vis:Math.abs(dy)<1,x:W/2+k*Math.tan(dy),y:H/2-k*Math.tan(f.p-vp()),r:k*.28/f.d}}
+function burst(x,y,col){for(let i=0;i<18;i++)sparks.push({x,y,vx:(Math.random()-.5)*600,vy:(Math.random()-.5)*600,l:.5,col})}
+function hit(f,n){f.hp-=n;const q=project(f);if(q.vis)burst(q.x,q.y,'#ffd447');if(f.hp<=0){foes.splice(foes.indexOf(f),1);score+=100;beep(300,40,.25,'sawtooth')}}
+function reload(){if(reloading||ammo==12)return;reloading=1.1;beep(200,600,.3,'triangle')}
+$('rel').onpointerdown=reload;
+$('fire').onpointerdown=()=>{if(!on||reloading)return;if(!ammo)return reload();ammo--;flash=.1;beep(900,120,.12);
+ const t=foes.filter(f=>{const q=project(f);return q.vis&&Math.hypot(q.x-W/2,q.y-H/2)<q.r+14}).sort((a,b)=>a.d-b.d)[0];
+ if(t)hit(t,1);if(!ammo)reload()};
+$('bomb').onpointerdown=()=>{if(!on||!bombs)return;bombs--;beep(120,30,.6,'sawtooth');[...foes].forEach(f=>{if(project(f).vis)hit(f,3)});burst(W/2,H/2,'#5ef2ff')};
+function frame(now){const dt=Math.min(.05,(now-last)/1000||0);last=now;g.clearRect(0,0,W,H);
+ if(on){
+  if(!cam){g.fillStyle='#14102b';g.fillRect(0,0,W,H);g.strokeStyle='#4b3f8f';for(let i=-12;i<=12;i++){const x=W/2+H*.8*Math.tan(wrap(i*.52-vy())/2);g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke()}}
+  if(reloading&&(reloading-=dt)<=0){reloading=0;ammo=12}
+  for(const f of [...foes].sort((a,b)=>b.d-a.d)){
+   f.t+=dt;f.s+=dt;f.y+=Math.sin(f.s*.9)*dt*.25;f.p+=Math.cos(f.s*1.7)*dt*.08;
+   const charge=f.t/Math.max(2.5,5-wave*.25);
+   if(charge>=1){f.t=0;hp-=10;hurt=.4;beep(100,50,.3)}
+   const q=project(f);
+   if(!q.vis){if(f.t>0){const s=q.dy>0?1:-1,x=s>0?W-8:8,y=Math.max(90,Math.min(H-180,q.y));g.fillStyle=charge>.6?'#ff3344':'#ffd447';g.beginPath();g.moveTo(x,y);g.lineTo(x-s*24,y-16);g.lineTo(x-s*24,y+16);g.fill()}continue}
+   const{x,y,r}=q;g.lineWidth=r*.12;
+   g.fillStyle=f.hp>1?'#ffd447':'#ff4fa3';g.strokeStyle='#fff';g.beginPath();
+   for(let i=0;i<6;i++){const a=i*Math.PI/3+f.s;g.lineTo(x+Math.cos(a)*r*(i%2?.65:1),y+Math.sin(a)*r*(i%2?.65:1))}
+   g.closePath();g.fill();g.stroke();
+   g.fillStyle='#14102b';g.beginPath();g.arc(x,y,r*.35,0,7);g.fill();
+   g.fillStyle='#5ef2ff';g.beginPath();g.arc(x,y,r*.16,0,7);g.fill();
+   if(charge>0){g.strokeStyle='#ff3344';g.beginPath();g.arc(x,y,r*1.3,-1.57,-1.57+charge*6.28);g.stroke()}
+  }
+  sparks=sparks.filter(s=>(s.l-=dt)>0);for(const s of sparks){s.x+=s.vx*dt;s.y+=s.vy*dt;g.fillStyle=s.col;g.fillRect(s.x,s.y,6,6)}
+  if(flash>0){flash-=dt;g.strokeStyle='#5ef2ff';g.lineWidth=6;g.beginPath();g.moveTo(W*.75,H);g.lineTo(W/2,H/2);g.stroke()}
+  g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.arc(W/2,H/2,14,0,7);g.moveTo(W/2-24,H/2);g.lineTo(W/2-8,H/2);g.moveTo(W/2+8,H/2);g.lineTo(W/2+24,H/2);g.stroke();
+  if(hurt>0){hurt-=dt;g.fillStyle=`rgba(255,30,60,${Math.max(0,hurt)})`;g.fillRect(0,0,W,H)}
+  $('hp').firstChild.style.width=Math.max(0,hp)+'%';$('wave').textContent='Wave '+wave;$('score').textContent='Score '+score;
+  $('fire').textContent=reloading?'…':'Fire '+ammo;$('bomb').textContent='Bomb '+bombs;
+  if(hp<=0){on=false;$('hud').hidden=true;$('menu').hidden=false;$('msg').textContent=`You reached wave ${wave} with ${score} points.`;$('go').textContent='Play again'}
+  else if(!foes.length)next();
+ }
+ requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></body></html>
