@@ -61,17 +61,37 @@ $('go').onclick=async()=>{
    const view=pose.views[0],Pm=view.projectionMatrix,M=view.transform.matrix;
    const vp=layer.getViewport(view);gl.viewport(vp.x,vp.y,vp.width,vp.height);
    const d=scanning&&n++%6==0&&f.getDepthInformation(view);
-   if(d)for(let j=0;j<48;j++)for(let i=0;i<27;i++){
-    const u=(i+.5)/27,v=(j+.5)/48,m=d.getDepthInMeters(u,v);
-    if(!(m>.3&&m<4))continue;
-    const x=(2*u-1+Pm[8])*m/Pm[0],y=(1-2*v+Pm[9])*m/Pm[5];
-    const k=key(M[0]*x+M[4]*y-M[8]*m+M[12],M[1]*x+M[5]*y-M[9]*m+M[13],M[2]*x+M[6]*y-M[10]*m+M[14]);
-    const c=cubes.get(k)||0;
-    if(c<4&&(c||cubes.size<6000)){cubes.set(k,c+1);if(c==3)dirty=true}
+   if(d){
+    const seen=new Set();
+    for(let j=0;j<48;j++)for(let i=0;i<27;i++){
+     const u=(i+.5)/27,v=(j+.5)/48,m=d.getDepthInMeters(u,v);
+     if(!(m>.3&&m<3))continue;
+     const x=(2*u-1+Pm[8])*m/Pm[0],y=(1-2*v+Pm[9])*m/Pm[5];
+     seen.add(key(M[0]*x+M[4]*y-M[8]*m+M[12],M[1]*x+M[5]*y-M[9]*m+M[13],M[2]*x+M[6]*y-M[10]*m+M[14]));
+    }
+    // each cube gains at most 1 point per depth frame
+    for(const k of seen){
+     const c=cubes.get(k)||0;
+     if(c<10&&(c||cubes.size<6000)){cubes.set(k,c+1);if(c+1===6)dirty=true}
+    }
+    // remove cubes that the camera can now see through
+    const T=view.transform.inverse.matrix;
+    for(const[k,c]of cubes){
+     if(seen.has(k))continue;
+     const[a,b,e]=k.split(',').map(n=>(+n+.5)*S);
+     const m=-(T[2]*a+T[6]*b+T[10]*e+T[14]);
+     if(m<.3)continue;
+     const u=((T[0]*a+T[4]*b+T[8]*e+T[12])*Pm[0]/m-Pm[8]+1)/2,v=(1-(T[1]*a+T[5]*b+T[9]*e+T[13])*Pm[5]/m+Pm[9])/2;
+     if(!(u>0&&u<1&&v>0&&v<1))continue;
+     if(d.getDepthInMeters(u,v)>m+.2){
+      if(c>2)cubes.set(k,c-2);else cubes.delete(k);
+      if(c>=6&&c-2<6)dirty=true;
+     }
+    }
    }
    if(dirty){
     const a=[],q=[[],[],[]];
-    for(const[k,c]of cubes)if(c>3){const[x,y,z]=k.split(',').map(Number);cube(a,x*S,y*S,z*S,S);faces(q,x*S,y*S,z*S,S)}
+    for(const[k,c]of cubes)if(c>=6){const[x,y,z]=k.split(',').map(Number);cube(a,x*S,y*S,z*S,S);faces(q,x*S,y*S,z*S,S)}
     gl.bindBuffer(gl.ARRAY_BUFFER,room);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.DYNAMIC_DRAW);
     q.forEach((v,i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,solid[i]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.DYNAMIC_DRAW)});
     verts=a.length/3;dirty=false;
@@ -81,7 +101,7 @@ $('go').onclick=async()=>{
     shot=false;mark=null;
     for(let r=.3;r<6;r+=.02){
      const x=M[12]-M[8]*r,y=M[13]-M[9]*r,z=M[14]-M[10]*r;
-     if(cubes.get(key(x,y,z))>3){
+     if(cubes.get(key(x,y,z))>=6){
       const a=[];cube(a,x-.04,y-.04,z-.04,.08);
       gl.bindBuffer(gl.ARRAY_BUFFER,hitBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);
       mark=r;break}
