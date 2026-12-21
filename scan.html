@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Room Scan Hitboxes</title>
+<style>
+html,body{margin:0;background:transparent;color:#fff;font:16px system-ui,sans-serif;user-select:none}
+#start{position:fixed;inset:0;background:#14102b;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:24px;text-align:center;gap:20px}
+button{padding:16px 24px;font:700 17px system-ui;border:0;border-radius:12px}
+#aim{position:fixed;left:50%;top:50%;width:14px;height:14px;margin:-9px;border:2px solid #fff;border-radius:50%}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(env(safe-area-inset-bottom,0px) + 16px);background:#14102bd0}
+#ui div:last-child{display:flex;gap:8px;margin-top:8px}#ui button{flex:1}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="overlay">
+ <div id="start"><div id="msg">Walk around slowly to scan. Cubes appear where bullets will be blocked.</div><button id="go">Start scanning</button></div>
+ <div id="hud" hidden><div id="aim"></div>
+  <div id="ui"><div id="s">Move your phone slowly…</div>
+   <div><button id="fire">Fire</button><button id="scan">Stop scanning</button><button id="clear">Clear</button></div></div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const S=.15; // cube size in meters
+const cubes=new Map(); // key -> times seen
+let scanning=true,dirty=true,verts=0,shot=false,mark=null;
+const key=(x,y,z)=>Math.floor(x/S)+','+Math.floor(y/S)+','+Math.floor(z/S);
+const E=[0,1,1,3,3,2,2,0,4,5,5,7,7,6,6,4,0,4,1,5,2,6,3,7];
+function cube(a,x,y,z,s){for(const i of E)a.push(x+(i&1)*s,y+(i>>1&1)*s,z+(i>>2&1)*s)}
+$('fire').onclick=()=>shot=true;
+$('scan').onclick=()=>{scanning=!scanning;$('scan').textContent=scanning?'Stop scanning':'Resume scanning'};
+$('clear').onclick=()=>{cubes.clear();mark=null;dirty=true};
+$('go').onclick=async()=>{
+ try{
+  if(!navigator.xr)throw new Error('WebXR is not available in this browser');
+  const session=await navigator.xr.requestSession('immersive-ar',{
+   requiredFeatures:['depth-sensing','dom-overlay'],domOverlay:{root:$('overlay')},
+   depthSensing:{usagePreference:['cpu-optimized'],dataFormatPreference:['luminance-alpha','float32']}});
+  const gl=document.createElement('canvas').getContext('webgl',{xrCompatible:true,alpha:true});
+  await gl.makeXRCompatible();
+  session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl)});
+  const space=await session.requestReferenceSpace('local');
+  const prog=gl.createProgram();
+  for(const[type,src]of[[gl.VERTEX_SHADER,'attribute vec3 p;uniform mat4 P,V;void main(){gl_Position=P*V*vec4(p,1.);}'],[gl.FRAGMENT_SHADER,'precision mediump float;uniform vec4 c;void main(){gl_FragColor=c;}']]){
+   const sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);gl.attachShader(prog,sh)}
+  gl.linkProgram(prog);gl.useProgram(prog);
+  const loc=n=>gl.getUniformLocation(prog,n),P=loc('P'),V=loc('V'),C=loc('c'),p=gl.getAttribLocation(prog,'p');
+  const room=gl.createBuffer(),hitBuf=gl.createBuffer();
+  const draw=(buf,count,col)=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.enableVertexAttribArray(p);gl.vertexAttribPointer(p,3,gl.FLOAT,false,0,0);gl.uniform4fv(C,col);gl.drawArrays(gl.LINES,0,count)};
+  $('start').hidden=true;$('hud').hidden=false;
+  session.onend=()=>location.reload();
+  let n=0;
+  session.requestAnimationFrame(function frame(t,f){
+   session.requestAnimationFrame(frame);
+   const layer=session.renderState.baseLayer;
+   gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
+   gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+   const pose=f.getViewerPose(space);if(!pose)return;
+   const view=pose.views[0],Pm=view.projectionMatrix,M=view.transform.matrix;
+   const vp=layer.getViewport(view);gl.viewport(vp.x,vp.y,vp.width,vp.height);
+   const d=scanning&&n++%6==0&&f.getDepthInformation(view);
+   if(d)for(let j=0;j<48;j++)for(let i=0;i<27;i++){
+    const u=(i+.5)/27,v=(j+.5)/48,m=d.getDepthInMeters(u,v);
+    if(!(m>.3&&m<4))continue;
+    const x=(2*u-1+Pm[8])*m/Pm[0],y=(1-2*v+Pm[9])*m/Pm[5];
+    const k=key(M[0]*x+M[4]*y-M[8]*m+M[12],M[1]*x+M[5]*y-M[9]*m+M[13],M[2]*x+M[6]*y-M[10]*m+M[14]);
+    const c=cubes.get(k)||0;
+    if(c<4&&(c||cubes.size<6000)){cubes.set(k,c+1);if(c==3)dirty=true}
+   }
+   if(dirty){
+    const a=[];
+    for(const[k,c]of cubes)if(c>3){const[x,y,z]=k.split(',').map(Number);cube(a,x*S,y*S,z*S,S)}
+    gl.bindBuffer(gl.ARRAY_BUFFER,room);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.DYNAMIC_DRAW);
+    verts=a.length/3;dirty=false;
+    $('s').textContent=`${verts/24} cubes`;
+   }
+   if(shot){
+    shot=false;mark=null;
+    for(let r=.3;r<6;r+=.02){
+     const x=M[12]-M[8]*r,y=M[13]-M[9]*r,z=M[14]-M[10]*r;
+     if(cubes.get(key(x,y,z))>3){
+      const a=[];cube(a,x-.04,y-.04,z-.04,.08);
+      gl.bindBuffer(gl.ARRAY_BUFFER,hitBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);
+      mark=r;break}
+    }
+    $('s').textContent=mark?`Blocked at ${mark.toFixed(2)} m`:'Nothing blocked that shot';
+    if(mark&&navigator.vibrate)navigator.vibrate(40);
+   }
+   gl.uniformMatrix4fv(P,false,Pm);gl.uniformMatrix4fv(V,false,view.transform.inverse.matrix);
+   draw(room,verts,[.37,.95,1,1]);
+   if(mark)draw(hitBuf,24,[1,.3,.6,1]);
+  });
+ }catch(e){$('msg').textContent='Could not start: '+e.message}
+};
+</script></body></html>
